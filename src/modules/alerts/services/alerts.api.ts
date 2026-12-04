@@ -37,6 +37,7 @@ export interface SavedAlertsPage {
 export interface GetSavedAlertsOptions {
   limit?: number;
   cursor?: string;
+  status?: "active" | "archived";
 }
 
 /**
@@ -54,6 +55,9 @@ export async function getSavedAlerts(
   }
   if (options.cursor) {
     params.push(`cursor=${encodeURIComponent(options.cursor)}`);
+  }
+  if (options.status) {
+    params.push(`status=${options.status}`);
   }
   const endpoint = params.length ? `/alerts?${params.join("&")}` : "/alerts";
 

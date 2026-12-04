@@ -10,8 +10,8 @@ import { alertTimeValue } from "../services/alerts.mapper";
 import { useAlertsStore } from "../store/alerts.store";
 import type { AlertFields } from "../types/alert.types";
 
-// The backend returns both archive states. "unread" filters active alerts
-// locally, not through a separate backend status.
+// The backend filters archive state before pagination. "unread" filters the
+// fetched active alerts locally, not through a separate backend status.
 export type AlertListStatus = "active" | "archived";
 
 // Fallback only: the global Ably subscription in shared/hooks/use-ably.ts
@@ -46,6 +46,7 @@ export function useAlertsList(status: AlertListStatus, enabled = true) {
 
   // IDs matching this view, in page order.
   const [ids, setIds] = useState<string[]>([]);
+  const [cachedIds, setCachedIds] = useState<Set<string>>(new Set());
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -61,6 +62,8 @@ export function useAlertsList(status: AlertListStatus, enabled = true) {
   currentStatusRef.current = status;
   const currentUserRef = useRef(user);
   currentUserRef.current = user;
+  const currentAlertsRef = useRef(alerts);
+  currentAlertsRef.current = alerts;
 
   useEffect(() => () => {
     // Home also consumes this hook: a request may outlive a tab or account.
@@ -88,48 +91,40 @@ export function useAlertsList(status: AlertListStatus, enabled = true) {
       const requestId = ++requestIdRef.current;
       isFetchingRef.current = true;
       fetchingStatusRef.current = status;
-      if (mode === "reset") {
-        setError(null);
-        cursorStatusRef.current = status;
-        cursorRef.current = null;
-        hasMoreRef.current = true;
-        setIsRefreshing(true);
-      }
-      else setIsLoadingMore(true);
-
+      setError(null);
+      setIsRefreshing(mode === "reset");
+      setIsLoadingMore(mode === "more");
+      const cachedBeforeRefresh = new Set(
+        currentAlertsRef.current.map((alert) => alert.alertId).filter((id): id is string => typeof id === "string"),
+      );
       try {
         const token = await user.getIdToken();
         if (requestIdRef.current !== requestId || currentUserRef.current?.uid !== user.uid) return;
-        const pageIds: string[] = [];
-        let cursor = mode === "more" ? cursorRef.current : null;
-        let nextCursor: string | null = null;
+        const cursor = mode === "more" ? cursorRef.current : null;
+        // One request per refresh or explicit older-page action. The server
+        // selects archive state before applying the page limit.
+        const page = await getSavedAlerts(token, {
+          limit: ALERTS_PAGE_SIZE,
+          cursor: cursor ?? undefined,
+          status,
+        });
+        if (!enabled || requestIdRef.current !== requestId || currentStatusRef.current !== status || currentUserRef.current?.uid !== user.uid) return;
 
-        // The API does not accept a status query. Continue through its pages
-        // until this view has enough matches or there are no more records.
-        do {
-          const page = await getSavedAlerts(token, {
-            limit: ALERTS_PAGE_SIZE,
-            cursor: cursor ?? undefined,
-          });
-          if (!enabled || requestIdRef.current !== requestId || currentStatusRef.current !== status || currentUserRef.current?.uid !== user.uid) return;
-
-          mergeAlerts(page.alerts);
-          pageIds.push(
-            ...page.alerts
-              .filter((alert) => matchesStatus(alert, status))
-              .map((alert) => alert.alertId)
-              .filter((id): id is string => typeof id === "string"),
-          );
-          nextCursor = page.nextCursor === cursor ? null : page.nextCursor;
-          cursor = nextCursor;
-        } while (pageIds.length < ALERTS_PAGE_SIZE && nextCursor);
+        mergeAlerts(page.alerts);
+        const pageIds = page.alerts
+          .filter((alert) => matchesStatus(alert, status))
+          .map((alert) => alert.alertId)
+          .filter((id): id is string => typeof id === "string");
+        const nextCursor = page.nextCursor === cursor ? null : page.nextCursor;
 
         setIds((previous) =>
           mode === "reset"
             ? pageIds
             : [...previous, ...pageIds.filter((id) => !previous.includes(id))],
         );
+        if (mode === "reset") setCachedIds(cachedBeforeRefresh);
 
+        cursorStatusRef.current = status;
         cursorRef.current = nextCursor;
         hasMoreRef.current = nextCursor !== null;
       } catch (error) {
@@ -163,31 +158,34 @@ export function useAlertsList(status: AlertListStatus, enabled = true) {
     void fetchPage("more");
   }, [fetchPage]);
 
-  // Refresh when the preference changes (the save screen bumps the nonce).
-  useEffect(() => {
-    if (!enabled || !user) return;
-    refresh();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, user, status, listRefreshNonce]);
-
+  // Preference changes use this same path, avoiding a second mount effect.
   // Focus + foreground + periodic refresh, all bounded to "while this screen is
   // visible": the interval and AppState listener are set up on focus and torn
   // down on blur.
   useFocusEffect(
     useCallback(() => {
-      if (!enabled) return;
-      refresh();
-
-      const interval = setInterval(refresh, VISIBLE_REFRESH_MS);
+      if (!enabled || !user) return;
+      let interval: ReturnType<typeof setInterval> | undefined;
+      let appState = AppState.currentState;
+      const stop = () => clearInterval(interval);
+      const start = () => {
+        stop();
+        refresh();
+        interval = setInterval(refresh, VISIBLE_REFRESH_MS);
+      };
+      if (appState === "active") start();
       const subscription = AppState.addEventListener("change", (state) => {
-        if (state === "active") refresh();
+        if (state === appState) return;
+        appState = state;
+        if (state === "active") start();
+        else stop();
       });
 
       return () => {
-        clearInterval(interval);
+        stop();
         subscription.remove();
       };
-    }, [enabled, refresh]),
+    }, [enabled, user, refresh, listRefreshNonce]),
   );
 
   // Resolve membership IDs to entities, keep only those still matching this
@@ -211,10 +209,12 @@ export function useAlertsList(status: AlertListStatus, enabled = true) {
     }
 
     if (status === "active") {
-      // New alerts arrive over Ably before they appear in a fetched page.
+      // Only fold in alerts received since the last refresh began. Older cached
+      // rows absent from a filtered page may have been archived on the server;
+      // they must not be restored to the active list from stale store fields.
       for (const alert of alerts) {
         const id = alert.alertId;
-        if (id && !seen.has(id) && matchesStatus(alert, status)) {
+        if (id && !seen.has(id) && !cachedIds.has(id) && matchesStatus(alert, status)) {
           resolved.push(alert);
           seen.add(id);
         }
@@ -224,7 +224,7 @@ export function useAlertsList(status: AlertListStatus, enabled = true) {
     return resolved.sort(
       (a, b) => alertTimeValue(b.timeStamp) - alertTimeValue(a.timeStamp),
     );
-  }, [alerts, ids, status]);
+  }, [alerts, ids, cachedIds, status]);
 
   return {
     visibleAlerts,
@@ -232,7 +232,7 @@ export function useAlertsList(status: AlertListStatus, enabled = true) {
     isLoadingMore,
     error,
     isInitialLoading: enabled && Boolean(user) && !loadedStatuses.has(status),
-    hasMore: hasMoreRef.current,
+    hasMore: cursorStatusRef.current === status && hasMoreRef.current && cursorRef.current !== null,
     refresh,
     loadMore,
   };

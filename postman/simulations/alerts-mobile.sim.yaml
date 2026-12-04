@@ -1,0 +1,5 @@
+simulation: alerts-mobile
+routing: path
+mocks:
+  - routeKey: rideguard
+    path: ../mocks/rideguard-alerts/config.yaml
