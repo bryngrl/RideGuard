@@ -23,7 +23,6 @@ import Animated, {
 } from "react-native-reanimated";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { END_REACHED_THRESHOLD } from "../constants";
 import { useAlertsList, type AlertListStatus } from "../hooks/use-alerts";
 import { AlertItem } from "../components/alert-item";
 import { AlertsSkeleton } from "../components/alerts-skeleton";
@@ -211,10 +210,6 @@ export function AlertsScreen({ archivedOnly = false }: { archivedOnly?: boolean 
             tintColor={theme.textMuted}
           />
         }
-        onEndReached={() => {
-          if (hasMore && !isLoadingMore) loadMore();
-        }}
-        onEndReachedThreshold={END_REACHED_THRESHOLD}
         renderSectionHeader={({ section }) => (
           <Text
             style={[
@@ -239,6 +234,19 @@ export function AlertsScreen({ archivedOnly = false }: { archivedOnly?: boolean 
               size="small"
               color={theme.textMuted}
             />
+          ) : hasMore && !isInitialLoading ? (
+            <View>
+              {loadError && <Text style={[Typography.medium, { color: theme.textMuted }]}>{loadError}</Text>}
+              <Pressable
+                onPress={loadMore}
+                disabled={isRefreshing}
+                accessibilityRole="button"
+                accessibilityState={{ disabled: isRefreshing }}
+                style={[styles.loadMore, isRefreshing && { opacity: 0.5 }]}
+              >
+                <Text style={[Typography.medium, { color: theme.text }]}>Load older alerts</Text>
+              </Pressable>
+            </View>
           ) : null
         }
         ListEmptyComponent={showSkeleton ? (
@@ -248,8 +256,8 @@ export function AlertsScreen({ archivedOnly = false }: { archivedOnly?: boolean 
         ) : (
           <View style={styles.emptyState}>
             <Text style={[Typography.medium, { color: theme.textMuted }]}>
-              {filter === "unread" ? "No unread alerts."
-                : "No active alerts yet."}
+              {loadError ?? (filter === "unread" ? (hasMore ? "No unread alerts on this page." : "No unread alerts.")
+                : "No active alerts yet.")}
             </Text>
           </View>
         )}

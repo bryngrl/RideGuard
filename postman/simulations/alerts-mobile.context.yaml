@@ -1,0 +1,23 @@
+purpose:
+  stands_in_for: RideGuard authenticated GET /v1/alerts with stored-status filtering and opaque cursor pagination.
+  unblocks: Checking bounded mobile refreshes and HTTP error recovery without live account traffic.
+assumptions:
+  - id: filtered-alerts-contract
+    status: supported
+    claim: The API accepts active and archived status filters before pagination and returns nested alertFields and nextCursor.
+    reason: Backend route documentation and the December 3 deployed checks agree on this contract.
+    verification: Six deployed scenarios passed in seven GETs on December 3, recorded in the existing mobile polling ticket. The synthetic fixture models that contract; it does not verify all accounts or historical data.
+    source: ../rideguard-node/docs/v1-alert-notification-routes.md; ../docs/tickets/not-done/mobile-idle-polling-quota.md; postman/mocks/rideguard-alerts/default.js
+    updated_at: "2026-12-05"
+  - id: bounded-mobile-transport
+    status: supported
+    claim: The real mobile HTTP adapter and list hook request one filtered page per refresh or older-page action and recover after an HTTP outage.
+    reason: The real hook, store, mapper and HTTP client passed all four local Postman scenarios; simulation request events confirm the dependency path ran.
+    verification: On December 5 ran verify-alerts-simulation.cjs twice, before and after correcting stale cached list membership. Each run passed Active and Archived pagination (one GET per action), HTTP 503 retention/recovery without automatic retry, and missed-realtime fallback recovery. Each made nine Alerts GETs plus five fixture control GETs; the final run retains complete sanitized requests/responses in the offline HTML report. The first run retains its terminal verdicts but its detailed capture was superseded. This does not establish emulator timing, billed Firestore reads, native rendering, or independent Ably history request counts.
+    source: scripts/verify-alerts-simulation.cjs; scripts/test-alert-list-lifecycle.cjs
+    updated_at: "2026-12-05"
+fingerprints:
+  - id: bounded-alerts-refresh
+    date: "2026-12-05"
+    commit: Working tree based on mobile 136fe4a
+    cli: 1.73.0

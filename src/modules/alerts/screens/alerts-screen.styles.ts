@@ -81,5 +81,6 @@ export const styles = StyleSheet.create({
   sectionHeader: { fontSize: 16, lineHeight: 22, marginBottom: Spacing.one, marginTop: Spacing.two },
   sectionSeparator: { height: Spacing.one },
   footerSpinner: { paddingVertical: Spacing.four },
+  loadMore: { alignItems: "center", justifyContent: "center", minHeight: 48, paddingVertical: Spacing.three },
   emptyState: { alignItems: "center", paddingHorizontal: Spacing.three, paddingTop: 60 },
 });

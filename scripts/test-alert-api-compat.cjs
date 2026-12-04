@@ -53,10 +53,10 @@ test("saved alerts request uses only backend-supported pagination fields", async
   assert.equal(page.nextCursor, "next page");
 });
 
-test("archived view reads past active-only pages", async () => {
+test("archived refresh fetches one filtered page and preserves its cursor", async () => {
   const pages = [
-    { alerts: [{ alertId: "active-1", isArchived: false, isFalseAlarm: false, timeStamp: "2026-10-21T00:00:00Z" }], nextCursor: "page-2" },
-    { alerts: [{ alertId: "archived-1", isArchived: true, isFalseAlarm: false, timeStamp: "2026-10-20T00:00:00Z" }], nextCursor: null },
+    { alerts: [{ alertId: "archived-1", isArchived: true, isFalseAlarm: false, timeStamp: "2026-10-21T00:00:00Z" }], nextCursor: "page-2" },
+    { alerts: [{ alertId: "archived-2", isArchived: true, isFalseAlarm: false, timeStamp: "2026-10-20T00:00:00Z" }], nextCursor: null },
   ];
   const cursors = [];
   const alerts = [];
@@ -93,6 +93,7 @@ test("archived view reads past active-only pages", async () => {
     "@/modules/auth/store/auth.store": { useAuthStore: (select) => select({ user: { getIdToken: async () => "token" } }) },
     "../constants": { ALERTS_PAGE_SIZE: 1 },
     "../services/alerts.api": { getSavedAlerts: async (_token, options) => {
+      assert.equal(options.status, "archived");
       cursors.push(options.cursor ?? null);
       return pages[cursors.length - 1];
     } },
@@ -116,9 +117,25 @@ test("archived view reads past active-only pages", async () => {
   const list = context.exports.useAlertsList("archived");
   list.refresh();
   await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(cursors, [null, "page-2"]);
+  assert.deepEqual(cursors, [null]);
   slot = 0;
   const loaded = context.exports.useAlertsList("archived");
   assert.equal(loaded.visibleAlerts.length, 1);
   assert.equal(loaded.visibleAlerts[0].alertId, "archived-1");
+  assert.equal(loaded.hasMore, true);
+  loaded.loadMore();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(cursors, [null, "page-2"]);
+  slot = 0;
+  const older = context.exports.useAlertsList("archived");
+  assert.equal(older.visibleAlerts.length, 2);
+  assert.equal(older.hasMore, false);
+});
+
+test("saved alerts supports each deployed status filter without changing unfiltered callers", async () => {
+  const { getSavedAlerts, requests } = loadAlertsApi();
+  await getSavedAlerts("token", { limit: 10, status: "active" });
+  await getSavedAlerts("token", { limit: 10, cursor: "older page", status: "archived" });
+  assert.equal(requests[0].endpoint, "/alerts?limit=10&status=active");
+  assert.equal(requests[1].endpoint, "/alerts?limit=10&cursor=older%20page&status=archived");
 });
